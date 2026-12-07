@@ -3,6 +3,7 @@ const express = require('express');
 const { verifyGuestySignature } = require('./verifySignature');
 const { shouldForward } = require('./filter');
 const { Dedupe } = require('./dedupe');
+const { initSecrets } = require('./secretsStore');
 
 const PORT = process.env.PORT || 3000;
 const MAKE_WEBHOOK_URL = process.env.MAKE_WEBHOOK_URL;
@@ -83,6 +84,9 @@ async function forwardToMake(payload) {
   }
 }
 
-app.listen(PORT, () => {
-  console.log(`guesty-prefilter ouvindo na porta ${PORT} (LOG_ONLY=${LOG_ONLY})`);
+// Carrega os segredos (planilha + .env) antes de aceitar webhooks
+initSecrets().then(() => {
+  app.listen(PORT, () => {
+    console.log(`guesty-prefilter ouvindo na porta ${PORT} (LOG_ONLY=${LOG_ONLY})`);
+  });
 });

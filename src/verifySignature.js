@@ -1,26 +1,10 @@
+const { getAllSecrets } = require('./secretsStore');
+
 let Webhook;
 
-function loadSecrets() {
-  const secrets = [];
-
-  if (process.env.GUESTY_WEBHOOK_SECRETS) {
-    try {
-      secrets.push(...Object.values(JSON.parse(process.env.GUESTY_WEBHOOK_SECRETS)));
-    } catch (err) {
-      console.error('[verifySignature] GUESTY_WEBHOOK_SECRETS não é um JSON válido:', err.message);
-    }
-  }
-  // Compatibilidade com o formato antigo (um único segredo)
-  if (process.env.GUESTY_WEBHOOK_SECRET) {
-    secrets.push(process.env.GUESTY_WEBHOOK_SECRET);
-  }
-  return secrets.map((s) => s.trim()).filter(Boolean);
-}
-
-const SECRETS = loadSecrets();
-console.log(`[verifySignature] ${SECRETS.length} segredo(s) de webhook carregado(s)`);
-
 async function verifyGuestySignature(rawBody, headers) {
+  // Lista sempre atualizada: planilha (relida periodicamente) + .env
+  const SECRETS = getAllSecrets();
   if (SECRETS.length === 0) {
     console.error('[verifySignature] nenhum segredo configurado — rejeitando');
     return false;
