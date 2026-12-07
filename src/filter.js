@@ -8,7 +8,8 @@
  *
  * Nos dois casos, se o hóspede NÃO entrou no imóvel (custom field "Check-in
  * Realizado" não marcado E "Dados do hospede" vazio), não encaminha: não há
- * bloqueio a fazer. Os IDs desses campos variam por conta e vêm da planilha.
+ * bloqueio a fazer. Os IDs desses campos variam por conta e vêm da planilha;
+ * conta sem IDs na planilha continua bloqueando como antes.
  */
 
 const { getCustomFieldIds } = require('./secretsStore');
@@ -165,6 +166,12 @@ function guestEntry(r) {
 
 function applyGuestEntry(decision, after) {
   if (!decision.forward || !REQUIRE_GUEST_ENTRY) return decision;
+  // Conta sem os IDs na planilha: mantém o comportamento antigo (bloqueia),
+  // pra não deixar de bloquear por falta de configuração.
+  const ids = getCustomFieldIds(after?.accountId);
+  if (!ids.checkinFieldId && !ids.guestDataFieldId) {
+    return { ...decision, reason: `${decision.reason} | conta sem IDs dos custom fields na planilha, checagem do hóspede ignorada` };
+  }
   const { entered, fontes } = guestEntry(after);
   if (entered) return { ...decision, reason: `${decision.reason} | hóspede entrou (${fontes})` };
   return {
