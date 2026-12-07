@@ -5,6 +5,8 @@
  *    "WebhookSecret". E relida a cada SECRETS_REFRESH_MINUTES (padrao 5), entao
  *    subconta nova = linha nova na planilha, sem reiniciar o servidor.
  *    A planilha precisa estar como "qualquer pessoa com o link pode ver".
+ *    Colunas opcionais "Check-in Realizado" e "Dados do hospede": IDs dos custom
+ *    fields da reserva naquela conta (usados pelo filter.js).
  * 2. .env (GUESTY_WEBHOOK_SECRETS em JSON e/ou GUESTY_WEBHOOK_SECRET): plano B,
  *    sempre somado aos da planilha.
  *
@@ -16,7 +18,22 @@ const SHEET_GID = (process.env.SECRETS_SHEET_GID || '0').trim();
 const REFRESH_MINUTES = Number(process.env.SECRETS_REFRESH_MINUTES || 5);
 
 let sheetSecrets = new Map(); // accountId -> secret
+let fieldsByAccount = new Map(); // accountId -> { checkinFieldId, guestDataFieldId }
 const envSecrets = loadEnvSecrets();
+
+// "Check-in Realizado" -> "checkinrealizado", "Dados do hóspede" -> "dadosdohospede"
+function normalizeHeader(h) {
+  return String(h || '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/** IDs dos custom fields "Check-in Realizado" e "Dados do hospede" daquela conta (ou nulls). */
+function getCustomFieldIds(accountId) {
+  return fieldsByAccount.get(accountId) || { checkinFieldId: null, guestDataFieldId: null };
+}
 
 function loadEnvSecrets() {
   const map = new Map();
@@ -66,22 +83,34 @@ async function refreshFromSheet() {
       throw new Error(`HTTP ${res.status} (${type || 'sem content-type'}) - a planilha esta compartilhada por link?`);
     }
     const [header = [], ...rows] = parseCsv(await res.text());
-    const norm = header.map((h) => h.trim().toLowerCase());
-    const iId = norm.indexOf('accountid');
-    const iSecret = norm.indexOf('webhooksecret');
+    const norm = header.map(normalizeHeader);
+    const col = (...names) => norm.findIndex((h) => names.includes(h));
+    const iId = col('accountid');
+    const iSecret = col('webhooksecret');
+    // IDs dos custom fields da reserva (variam por conta). Opcionais.
+    const iCheckin = col('checkinrealizado');
+    const iGuestData = col('dadosdohospede', 'dadoshospede', 'dadoshospedes', 'dadosdoshospedes');
     if (iId < 0 || iSecret < 0) {
       throw new Error('colunas "accountId" e "WebhookSecret" nao encontradas no cabecalho');
     }
 
     const next = new Map();
+    const nextFields = new Map();
+    const cell = (r, i) => (i >= 0 ? (r[i] || '').trim() : '');
     for (const r of rows) {
-      const id = (r[iId] || '').trim();
-      const secret = (r[iSecret] || '').trim();
-      if (id && secret) next.set(id, secret);
+      const id = cell(r, iId);
+      if (!id) continue;
+      const secret = cell(r, iSecret);
+      if (secret) next.set(id, secret);
+      nextFields.set(id, {
+        checkinFieldId: cell(r, iCheckin) || null,
+        guestDataFieldId: cell(r, iGuestData) || null,
+      });
     }
     if (next.size === 0) {
       throw new Error('nenhuma linha com accountId e WebhookSecret preenchidos');
     }
+    fieldsByAccount = nextFields;
 
     const mudou =
       next.size !== sheetSecrets.size || [...next].some(([id, s]) => sheetSecrets.get(id) !== s);
@@ -111,4 +140,4 @@ async function initSecrets() {
   );
 }
 
-module.exports = { initSecrets, getAllSecrets, refreshFromSheet, parseCsv };
+module.exports = { initSecrets, getAllSecrets, getCustomFieldIds, refreshFromSheet, parseCsv };

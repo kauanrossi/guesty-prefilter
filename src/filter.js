@@ -5,10 +5,19 @@
  *  - "canceled":       status passou para canceled AGORA e check-in <= agora.
  *  - "early_checkout": hóspede já fez check-in (check-in <= agora), reserva não
  *                      cancelada e a data de checkout DIMINUIU (ex.: 18/10 -> 15/10).
+ *
+ * Nos dois casos, se o hóspede NÃO entrou no imóvel (custom field "Check-in
+ * Realizado" não marcado E "Dados do hospede" vazio), não encaminha: não há
+ * bloqueio a fazer. Os IDs desses campos variam por conta e vêm da planilha.
  */
+
+const { getCustomFieldIds } = require('./secretsStore');
 
 const TZ = process.env.GUESTY_TIMEZONE || 'America/Sao_Paulo';
 const EARLY_CHECKOUT_ENABLED = process.env.EARLY_CHECKOUT_ENABLED !== 'false';
+
+// false = ignora a checagem de check-in/dados do hóspede
+const REQUIRE_GUEST_ENTRY = process.env.REQUIRE_GUEST_ENTRY !== 'false';
 
 const ACCEPTED_EVENTS = (process.env.GUESTY_ACCEPTED_EVENTS || 'reservation.updated')
   .split(',')
@@ -122,6 +131,49 @@ function checkEarlyCheckout({ after, before, nowWall }) {
   };
 }
 
+/** Valor de um custom field da RESERVA (não confundir com listing.customFields). */
+function customFieldValue(r, fieldId) {
+  if (!fieldId || !Array.isArray(r?.customFields)) return undefined;
+  return r.customFields.find((f) => f?.fieldId === fieldId)?.value;
+}
+
+function isTruthy(v) {
+  if (v === true) return true;
+  return ['true', 'sim', 'yes', '1'].includes(String(v ?? '').trim().toLowerCase());
+}
+
+/**
+ * O hóspede entrou no imóvel? Considera que entrou se:
+ *  - "Check-in Realizado" = sim, ou guestStay.status = checked_in (nativo da Guesty), ou
+ *  - "Dados do hospede" preenchido.
+ * Campo ausente = não feito / vazio.
+ */
+function guestEntry(r) {
+  const { checkinFieldId, guestDataFieldId } = getCustomFieldIds(r?.accountId);
+  const checkinField = isTruthy(customFieldValue(r, checkinFieldId));
+  const checkinNative = String(r?.guestStay?.status || '').toLowerCase() === 'checked_in';
+  const guestData = String(customFieldValue(r, guestDataFieldId) ?? '').trim() !== '';
+
+  const entered = checkinField || checkinNative || guestData;
+  const fontes = [
+    `checkin=${checkinFieldId ? checkinField : 'sem-id'}`,
+    `guestStay=${r?.guestStay?.status || 'vazio'}`,
+    `dados=${guestDataFieldId ? (guestData ? 'preenchido' : 'vazio') : 'sem-id'}`,
+  ].join(' ');
+  return { entered, fontes };
+}
+
+function applyGuestEntry(decision, after) {
+  if (!decision.forward || !REQUIRE_GUEST_ENTRY) return decision;
+  const { entered, fontes } = guestEntry(after);
+  if (entered) return { ...decision, reason: `${decision.reason} | hóspede entrou (${fontes})` };
+  return {
+    forward: false,
+    kind: 'none',
+    reason: `${decision.kind}: hóspede não entrou, sem bloqueio (${fontes})`,
+  };
+}
+
 function shouldForward(payload) {
   const event = payload?.event;
   if (!ACCEPTED_EVENTS.includes(event)) {
@@ -136,10 +188,10 @@ function shouldForward(payload) {
   const ctx = { after, before, nowWall };
 
   const canceled = checkCanceled(ctx);
-  if (canceled.forward) return canceled;
+  if (canceled.forward) return applyGuestEntry(canceled, after);
 
   const early = checkEarlyCheckout(ctx);
-  if (early.forward) return early;
+  if (early.forward) return applyGuestEntry(early, after);
 
   return {
     forward: false,
@@ -148,4 +200,4 @@ function shouldForward(payload) {
   };
 }
 
-module.exports = { shouldForward };
+module.exports = { shouldForward, guestEntry };
