@@ -1,0 +1,151 @@
+/**
+ * Decide se um evento reservation.updated deve ser encaminhado ao Make.
+ * Usa payload.reservation (depois) e payload.reservationBefore (antes).
+ *
+ *  - "canceled":       status passou para canceled AGORA e check-in <= agora.
+ *  - "early_checkout": hóspede já fez check-in (check-in <= agora), reserva não
+ *                      cancelada e a data de checkout DIMINUIU (ex.: 18/10 -> 15/10).
+ */
+
+const TZ = process.env.GUESTY_TIMEZONE || 'America/Sao_Paulo';
+const EARLY_CHECKOUT_ENABLED = process.env.EARLY_CHECKOUT_ENABLED !== 'false';
+
+const ACCEPTED_EVENTS = (process.env.GUESTY_ACCEPTED_EVENTS || 'reservation.updated')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+/** Relógio de parede local (YYYY-MM-DDTHH:mm) de um instante real (UTC), no fuso do imóvel. */
+function wallClock(input) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(input));
+  const g = (t) => parts.find((p) => p.type === t).value;
+  return `${g('year')}-${g('month')}-${g('day')}T${g('hour')}:${g('minute')}`;
+}
+
+/**
+ * Check-in/checkout como relógio de parede local.
+ * Prioridade: stay[0].eta/etd (já é local) -> data localizada + horário planejado
+ * -> checkIn/checkOut da raiz (UTC real, convertido pro fuso).
+ */
+function stayWall(r, which) {
+  const isIn = which === 'in';
+  const fromStay = r?.stay?.[0]?.[isIn ? 'eta' : 'etd'];
+  if (fromStay) return String(fromStay).slice(0, 16);
+
+  const date = isIn ? r?.checkInDateLocalized : r?.checkOutDateLocalized;
+  const time = isIn ? r?.plannedArrival : r?.plannedDeparture;
+  if (date) return `${date}T${time || (isIn ? '00:00' : '23:59')}`;
+
+  const root = isIn ? r?.checkIn : r?.checkOut;
+  return root ? wallClock(root) : null;
+}
+
+function addDaysISO(yyyyMmDd, days) {
+  const d = new Date(`${yyyyMmDd}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function checkCanceled({ after, before, nowWall }) {
+  const status = String(after.status || '').toLowerCase();
+  const prevStatus = String(before?.status || '').toLowerCase();
+
+  if (status !== 'canceled') {
+    return { forward: false, reason: `status "${status}" não é canceled` };
+  }
+  // Só vale se acabou de ser cancelada (evita reencaminhar updates posteriores).
+  if (before && prevStatus === 'canceled') {
+    return { forward: false, reason: 'já estava cancelada antes' };
+  }
+
+  const checkInWall = stayWall(after, 'in');
+  if (!checkInWall) return { forward: false, reason: 'cancelada sem checkIn no payload' };
+
+  if (checkInWall > nowWall) {
+    return {
+      forward: false,
+      reason: `cancelada antes do check-in (check-in ${checkInWall} > agora ${nowWall})`,
+    };
+  }
+
+  return {
+    forward: true,
+    kind: 'canceled',
+    reason: `cancelada pós check-in (check-in ${checkInWall} <= agora ${nowWall})`,
+    details: {
+      checkIn: after.checkInDateLocalized || checkInWall.slice(0, 10),
+      checkOut: after.checkOutDateLocalized || stayWall(after, 'out')?.slice(0, 10),
+    },
+  };
+}
+
+function checkEarlyCheckout({ after, before, nowWall }) {
+  if (!EARLY_CHECKOUT_ENABLED) return { forward: false, reason: 'early checkout desabilitado' };
+  if (!before) return { forward: false, reason: 'sem reservationBefore para comparar' };
+
+  const status = String(after.status || '').toLowerCase();
+  if (status === 'canceled') return { forward: false, reason: 'reserva cancelada' };
+
+  const checkInWall = stayWall(after, 'in');
+  if (!checkInWall) return { forward: false, reason: 'sem checkIn no payload' };
+  if (checkInWall > nowWall) {
+    return { forward: false, reason: `check-in ${checkInWall} ainda não ocorreu (agora ${nowWall})` };
+  }
+
+  const newOut = after.checkOutDateLocalized || stayWall(after, 'out')?.slice(0, 10);
+  const oldOut = before.checkOutDateLocalized || stayWall(before, 'out')?.slice(0, 10);
+
+  if (!newOut || !oldOut) return { forward: false, reason: 'sem data de checkout antes/depois' };
+  if (newOut === oldOut) return { forward: false, reason: `checkout não mudou (${newOut})` };
+  if (newOut > oldOut) {
+    return { forward: false, reason: `checkout aumentou (${oldOut} -> ${newOut})` };
+  }
+
+  return {
+    forward: true,
+    kind: 'early_checkout',
+    reason: `checkout diminuiu ${oldOut} -> ${newOut}, bloquear ${addDaysISO(newOut, 1)}`,
+    details: {
+      previousCheckOut: oldOut,
+      newCheckOut: newOut,
+      blockFrom: addDaysISO(newOut, 0),
+      blockTo: addDaysISO(oldOut, -1),
+    },
+  };
+}
+
+function shouldForward(payload) {
+  const event = payload?.event;
+  if (!ACCEPTED_EVENTS.includes(event)) {
+    return { forward: false, kind: 'none', reason: `evento ignorado (${event})` };
+  }
+
+  const after = payload?.reservation;
+  const before = payload?.reservationBefore;
+  if (!after) return { forward: false, kind: 'none', reason: 'payload sem reservation' };
+
+  const nowWall = wallClock(Date.now());
+  const ctx = { after, before, nowWall };
+
+  const canceled = checkCanceled(ctx);
+  if (canceled.forward) return canceled;
+
+  const early = checkEarlyCheckout(ctx);
+  if (early.forward) return early;
+
+  return {
+    forward: false,
+    kind: 'none',
+    reason: `cancel: ${canceled.reason} | early: ${early.reason}`,
+  };
+}
+
+module.exports = { shouldForward };

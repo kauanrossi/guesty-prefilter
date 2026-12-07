@@ -1,0 +1,17 @@
+# Segredos: nunca vao para o GitHub
+.env
+.env.*
+!.env.example
+
+# Dependencias (reinstaladas com npm install)
+node_modules/
+
+# Binarios e certificados locais de cada maquina
+ngrok.exe
+certs/
+
+# Logs / SO
+*.log
+npm-debug.log*
+Thumbs.db
+.DS_Store

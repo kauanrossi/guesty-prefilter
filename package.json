@@ -1,0 +1,16 @@
+{
+  "name": "guesty-prefilter",
+  "version": "1.0.0",
+  "description": "Pre-filtro de webhooks da Guesty (reservation.updated.v2) antes de encaminhar para o Make",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "svix": "^2.5.0"
+  }
+}
