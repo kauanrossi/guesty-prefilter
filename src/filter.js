@@ -86,14 +86,27 @@ function checkCanceled({ after, before, nowWall }) {
     };
   }
 
+  const checkIn = after.checkInDateLocalized || checkInWall.slice(0, 10);
+  const checkOut = after.checkOutDateLocalized || stayWall(after, 'out')?.slice(0, 10);
+  if (!checkOut) return { forward: false, reason: 'cancelada sem checkOut no payload' };
+
+  // Bloqueia de hoje (ou do check-in, se for depois) até a última noite.
+  // Dias que já passaram não precisam de bloqueio.
+  const today = nowWall.slice(0, 10);
+  const blockFrom = checkIn > today ? checkIn : today;
+  const blockTo = addDaysISO(checkOut, -1);
+  if (blockFrom > blockTo) {
+    return {
+      forward: false,
+      reason: `cancelada pós check-in, mas não sobra noite para bloquear (hoje ${today}, checkout ${checkOut})`,
+    };
+  }
+
   return {
     forward: true,
     kind: 'canceled',
-    reason: `cancelada pós check-in (check-in ${checkInWall} <= agora ${nowWall})`,
-    details: {
-      checkIn: after.checkInDateLocalized || checkInWall.slice(0, 10),
-      checkOut: after.checkOutDateLocalized || stayWall(after, 'out')?.slice(0, 10),
-    },
+    reason: `cancelada pós check-in (check-in ${checkInWall} <= agora ${nowWall}), bloquear ${blockFrom} a ${blockTo}`,
+    details: { checkIn, checkOut, blockFrom, blockTo },
   };
 }
 
